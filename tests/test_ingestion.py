@@ -13,7 +13,7 @@ def test_chunks_respect_size_and_keep_provenance():
     assert all(len(c.text) <= 500 + 80 + 2 for c in chunks)
     assert all(c.source == "doc.txt" and c.page == 3 for c in chunks)
     assert chunks[0].citation == "doc.txt, p.3"
-    assert [c.id for c in chunks] == [f"c{i}" for i in range(len(chunks))]
+    assert [c.id for c in chunks] == [f"c-{i}" for i in range(len(chunks))]
 
 
 def test_consecutive_chunks_overlap():

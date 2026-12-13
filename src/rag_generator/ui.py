@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import streamlit as st
 
+from rag_generator.config import get_settings
 from rag_generator.knowledge_base import KnowledgeBase, list_knowledge_bases
-from rag_generator.security import MAX_UPLOAD_MB, UploadError, staged_uploads, validate_question
+from rag_generator.security import UploadError, staged_uploads, validate_question
 
 st.set_page_config(page_title="RAG Generator", page_icon="📚", layout="wide")
 
@@ -21,7 +22,7 @@ with st.sidebar:
 
     st.header("2. Documents")
     uploads = st.file_uploader(
-        f"Upload files (max {MAX_UPLOAD_MB:g} MB each)",
+        f"Upload files (max {get_settings().max_upload_mb:g} MB each)",
         type=["pdf", "txt", "md", "docx", "html", "htm", "csv", "json"],
         accept_multiple_files=True,
     )

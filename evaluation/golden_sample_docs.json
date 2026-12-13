@@ -1,0 +1,11 @@
+[
+  {"kb": "hr", "question": "How many leave days carry over?", "expected_source": "leave_policy.md", "should_answer": true},
+  {"kb": "hr", "question": "How many days of paid annual leave do full-time employees get?", "expected_source": "leave_policy.md", "should_answer": true},
+  {"kb": "hr", "question": "How many days of paid sick leave per year?", "expected_source": "leave_policy.md", "should_answer": true},
+  {"kb": "hr", "question": "Can I work remotely from another country?", "expected_source": "remote_work.txt", "should_answer": true},
+  {"kb": "hr", "question": "What is the company policy on hiring pets?", "expected_source": null, "should_answer": false},
+  {"kb": "hr", "question": "Who wrote the theory of relativity about policy?", "expected_source": null, "should_answer": false},
+  {"kb": "manual", "question": "What does error E2 mean?", "expected_source": "nimbus_x2_manual.md", "should_answer": true},
+  {"kb": "manual", "question": "How long is the warranty?", "expected_source": "nimbus_x2_manual.md", "should_answer": true},
+  {"kb": "manual", "question": "What is the capital of France?", "expected_source": null, "should_answer": false}
+]

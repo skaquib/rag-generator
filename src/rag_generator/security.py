@@ -1,20 +1,15 @@
 """Input validation shared by the API and web UI: upload limits, filename sanitising,
-and constant-time API key checks."""
+and question limits. Limits come from the typed settings in config.py."""
 
 from __future__ import annotations
 
-import hmac
-import os
 import re
 import tempfile
 from contextlib import contextmanager
 from pathlib import Path
 
+from .config import get_settings
 from .loaders import SUPPORTED_EXTENSIONS
-
-MAX_UPLOAD_MB = float(os.getenv("RAG_MAX_UPLOAD_MB", 25))
-MAX_FILES_PER_REQUEST = int(os.getenv("RAG_MAX_FILES", 20))
-MAX_QUESTION_CHARS = int(os.getenv("RAG_MAX_QUESTION_CHARS", 2000))
 
 
 class UploadError(ValueError):
@@ -31,12 +26,13 @@ def safe_filename(name: str) -> str:
 
 
 def validate_upload(name: str, size: int) -> str:
+    s = get_settings()
     clean = safe_filename(name)
     ext = Path(clean).suffix.lower()
     if ext not in SUPPORTED_EXTENSIONS:
         raise UploadError(f"Unsupported file type '{ext}'. Allowed: {', '.join(sorted(SUPPORTED_EXTENSIONS))}")
-    if size > MAX_UPLOAD_MB * 1024 * 1024:
-        raise UploadError(f"{clean} is larger than the {MAX_UPLOAD_MB:g} MB limit")
+    if size > s.max_upload_mb * 1024 * 1024:
+        raise UploadError(f"{clean} is larger than the {s.max_upload_mb:g} MB limit")
     if size == 0:
         raise UploadError(f"{clean} is empty")
     return clean
@@ -46,8 +42,9 @@ def validate_question(question: str) -> str:
     q = (question or "").strip()
     if not q:
         raise ValueError("Question must not be empty")
-    if len(q) > MAX_QUESTION_CHARS:
-        raise ValueError(f"Question is longer than {MAX_QUESTION_CHARS} characters")
+    limit = get_settings().max_question_chars
+    if len(q) > limit:
+        raise ValueError(f"Question is longer than {limit} characters")
     return q
 
 
@@ -56,8 +53,9 @@ def staged_uploads(files: list[tuple[str, bytes]]):
     """Write validated uploads to a private temp dir; yields (paths, display_names) and cleans up."""
     if not files:
         raise UploadError("No files uploaded")
-    if len(files) > MAX_FILES_PER_REQUEST:
-        raise UploadError(f"At most {MAX_FILES_PER_REQUEST} files per upload")
+    max_files = get_settings().max_files
+    if len(files) > max_files:
+        raise UploadError(f"At most {max_files} files per upload")
     with tempfile.TemporaryDirectory(prefix="rag_upload_") as tmp:
         paths, names = [], {}
         for i, (name, data) in enumerate(files):
@@ -68,11 +66,3 @@ def staged_uploads(files: list[tuple[str, bytes]]):
             paths.append(path)
             names[str(path)] = clean
         yield paths, names
-
-
-def check_api_key(provided: str | None) -> bool:
-    """True when no key is configured (local dev) or the provided key matches."""
-    expected = os.getenv("RAG_API_KEY")
-    if not expected:
-        return True
-    return bool(provided) and hmac.compare_digest(provided.encode(), expected.encode())

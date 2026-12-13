@@ -1,0 +1,105 @@
+# Kubernetes deployment for the RAG API (AKS, EKS, or GKE). Secrets are referenced, never inlined.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: rag-api-config
+  labels: {app: rag-api}
+data:
+  RAG_VECTOR_BACKEND: pgvector
+  RAG_LLM_PROVIDER: openai_compatible      # vLLM or Azure OpenAI gateway; set the base URL below
+  RAG_ALLOW_ANONYMOUS: "false"
+  RAG_MAX_UPLOAD_MB: "25"
+  RAG_RATE_LIMIT_PER_MINUTE: "120"
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: rag-api
+  labels: {app: rag-api}
+spec:
+  replicas: 3
+  revisionHistoryLimit: 5
+  strategy:
+    type: RollingUpdate
+    rollingUpdate: {maxSurge: 1, maxUnavailable: 0}
+  selector:
+    matchLabels: {app: rag-api}
+  template:
+    metadata:
+      labels: {app: rag-api}
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        fsGroup: 10001
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: api
+          image: ghcr.io/example/rag-generator:1.0.0   # replace with your registry and immutable tag
+          args: ["uvicorn", "rag_generator.api:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "2"]
+          ports:
+            - containerPort: 8000
+              name: http
+          envFrom:
+            - configMapRef: {name: rag-api-config}
+          env:
+            - name: RAG_PGVECTOR_DSN
+              valueFrom: {secretKeyRef: {name: rag-secrets, key: pgvector-dsn}}
+            - name: RAG_TENANT_KEYS
+              valueFrom: {secretKeyRef: {name: rag-secrets, key: tenant-keys}}
+            - name: RAG_OPENAI_BASE_URL
+              valueFrom: {secretKeyRef: {name: rag-secrets, key: openai-base-url}}
+            - name: RAG_OPENAI_API_KEY
+              valueFrom: {secretKeyRef: {name: rag-secrets, key: openai-api-key}}
+          resources:
+            requests: {cpu: "250m", memory: "512Mi"}
+            limits: {cpu: "1", memory: "1Gi"}
+          readinessProbe:
+            httpGet: {path: /health, port: http}
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: {path: /health, port: http}
+            initialDelaySeconds: 15
+            periodSeconds: 20
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: ["ALL"]}
+          volumeMounts:
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - name: tmp
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: rag-api
+  labels: {app: rag-api}
+spec:
+  selector: {app: rag-api}
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: rag-api
+spec:
+  scaleTargetRef: {apiVersion: apps/v1, kind: Deployment, name: rag-api}
+  minReplicas: 3
+  maxReplicas: 12
+  metrics:
+    - type: Resource
+      resource: {name: cpu, target: {type: Utilization, averageUtilization: 70}}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: rag-api
+spec:
+  minAvailable: 2
+  selector:
+    matchLabels: {app: rag-api}

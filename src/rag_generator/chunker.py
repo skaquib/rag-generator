@@ -47,8 +47,12 @@ def _split_long(unit: str, size: int) -> list[str]:
     return out
 
 
-def chunk_pages(pages: list[Page], size: int = 1000, overlap: int = 150) -> list[Chunk]:
-    """Greedy paragraph packing with a character-level tail overlap between chunks."""
+def chunk_pages(pages: list[Page], size: int = 1000, overlap: int = 150, id_prefix: str = "c") -> list[Chunk]:
+    """Greedy paragraph packing with a character-level tail overlap between chunks.
+
+    Ids are `<id_prefix>-<n>`. The knowledge base passes a per-document prefix so ids stay stable
+    when other documents are added or removed.
+    """
     chunks: list[Chunk] = []
     for page in pages:
         text = _normalise(page.text)
@@ -72,5 +76,5 @@ def chunk_pages(pages: list[Page], size: int = 1000, overlap: int = 150) -> list
             chunks.append(Chunk("", buf, page.source, page.page))
 
     for i, c in enumerate(chunks):
-        c.id = f"c{i}"
+        c.id = f"{id_prefix}-{i}"
     return chunks

@@ -1,0 +1,37 @@
+{
+  "name": "RAG: ask a knowledge base from a webhook",
+  "nodes": [
+    {
+      "parameters": {"httpMethod": "POST", "path": "rag-ask", "responseMode": "lastNode"},
+      "name": "Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [0, 0]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{$env.RAG_API_URL}}/kb/{{$json.body.kb}}/ask",
+        "sendHeaders": true,
+        "headerParameters": {"parameters": [
+          {"name": "X-API-Key", "value": "={{$env.RAG_API_KEY}}"},
+          {"name": "Content-Type", "value": "application/json"}
+        ]},
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ { question: $json.body.question, k: 5 } }}",
+        "options": {"timeout": 60000}
+      },
+      "name": "Ask RAG API",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [260, 0]
+    }
+  ],
+  "connections": {
+    "Webhook": {"main": [[{"node": "Ask RAG API", "type": "main", "index": 0}]]}
+  },
+  "active": false,
+  "settings": {"executionOrder": "v1"},
+  "meta": {"note": "API key and base URL come from n8n environment variables, not from this file."}
+}

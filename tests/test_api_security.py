@@ -2,8 +2,10 @@ import pytest
 from fastapi.testclient import TestClient
 
 from rag_generator import api
+from rag_generator.config import reset_settings_cache
 from rag_generator.knowledge_base import KnowledgeBase
-from rag_generator.security import UploadError, check_api_key, safe_filename, staged_uploads, validate_upload
+from rag_generator.security import UploadError, safe_filename, staged_uploads, validate_upload
+from rag_generator.tenancy import hash_key, resolve_tenant
 
 
 @pytest.fixture
@@ -39,15 +41,42 @@ def test_staged_uploads_cleans_up():
 
 def test_kb_name_cannot_escape_data_dir(tmp_path):
     kb = KnowledgeBase("../../outside")
-    assert kb.dir.parent.resolve() == (tmp_path / "rag_data").resolve()
+    assert kb.dir.parent.parent.resolve() == (tmp_path / "rag_data").resolve()
+    assert kb.dir.parent.name == "default"  # tenant directory sits between data root and kb
 
 
-def test_api_key_check(monkeypatch):
-    assert check_api_key(None)  # no key configured -> open (local dev)
+def test_legacy_single_key_auth(monkeypatch):
+    assert resolve_tenant(None) == "default"  # no key configured -> open for local development
     monkeypatch.setenv("RAG_API_KEY", "s3cret")
-    assert not check_api_key(None)
-    assert not check_api_key("wrong")
-    assert check_api_key("s3cret")
+    reset_settings_cache()
+    assert resolve_tenant(None) is None
+    assert resolve_tenant("wrong") is None
+    assert resolve_tenant("s3cret") == "default"
+
+
+def test_per_tenant_hashed_keys(monkeypatch):
+    import json
+
+    monkeypatch.setenv("RAG_ALLOW_ANONYMOUS", "false")
+    monkeypatch.setenv("RAG_TENANT_KEYS", json.dumps({"acme": hash_key("acme-key"), "globex": hash_key("globex-key")}))
+    reset_settings_cache()
+    assert resolve_tenant("acme-key") == "acme"
+    assert resolve_tenant("globex-key") == "globex"
+    assert resolve_tenant("other") is None
+    assert resolve_tenant(None) is None
+
+
+def test_tenant_key_config_rejects_plaintext(monkeypatch):
+    import json
+
+    import pytest
+
+    monkeypatch.setenv("RAG_TENANT_KEYS", json.dumps({"acme": "plain-text-key"}))
+    reset_settings_cache()
+    from rag_generator.config import get_settings
+
+    with pytest.raises(ValueError):
+        get_settings().tenant_key_hashes()
 
 
 def test_api_end_to_end(client, samples):

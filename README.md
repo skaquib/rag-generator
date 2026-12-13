@@ -21,7 +21,7 @@ Three interfaces share one core: a **CLI**, a **Streamlit web UI** (upload and c
 |---|---|
 | Accepts documents at runtime | Upload in the web UI, `POST /kb/{name}/documents`, or `create`/`add` in the CLI. PDF, DOCX, TXT, MD, HTML, CSV and JSON are supported. |
 | Creates a RAG application over them | Each upload builds a persisted **knowledge base**: load → chunk → index (BM25, plus dense embeddings when installed). It's ready to query immediately and survives restarts. |
-| Grounded answers | Retrieved passages are numbered and sent to Claude with a strict "answer only from these passages, cite `[n]`" prompt. A relevance gate returns "not found" *without calling the LLM* when nothing relevant is retrieved. Sources are shown with every answer. |
+| Grounded answers | Retrieved passages are numbered and sent to Claude with a strict "answer only from these passages, cite `[n]`" prompt. A relevance gate (content-term coverage ≥ 0.5, or dense similarity ≥ 0.55) returns "not found" *without calling the LLM* when no passage clears it. Sources are shown with every answer. |
 | Works with different document sets without code changes | Knowledge bases are data, not code. The tests build two unrelated apps (an HR handbook and a product manual) with the same code and check that they stay isolated. |
 
 ## Architecture
@@ -155,7 +155,8 @@ All settings are environment variables (see [`.env.example`](.env.example)):
 ## Testing and quality
 
 ```bash
-pytest -q                 # 32 tests, run fully offline (the Claude call is mocked)
+pytest -q                 # 75 tests; live pgvector tests run when RAG_TEST_PGVECTOR_DSN is set
+RAG_TEST_PGVECTOR_DSN=postgresql://rag@localhost:5432/rag pytest -q   # include the live pgvector test
 ruff check src tests      # lint, including security rules
 bandit -q -r src          # static security analysis
 pip-audit -r requirements.txt
@@ -167,12 +168,54 @@ CI runs all four on every push. The tests cover chunking, every loader, BM25 ran
 
 See [SECURITY.md](SECURITY.md) for the threat model. In short: no secrets in code, optional API-key auth with constant-time comparison, sanitised filenames and KB names (no path traversal), upload type, size and count limits, prompt-injection-aware prompting, a non-root container, and bandit plus pip-audit in CI.
 
+## Status matrix (what is built, and how it was checked)
+
+Each row states what the code does and how far it was verified. Items marked *designed* exist as
+configuration or documentation only.
+
+| Area | Status | Verification |
+|---|---|---|
+| Ingestion, chunking, stable chunk ids | Implemented | Unit tests |
+| Hybrid retrieval (BM25 + dense, RRF) | Implemented | Unit tests; dense path uses the bundled encoder |
+| Relevance gate (coverage / cosine) | Implemented | Tests; found and fixed a false-positive bug during this work |
+| Per-tenant isolation, hashed API keys, rate limit | Implemented | API security tests |
+| Vector store: numpy | Implemented | Tests |
+| Vector store: pgvector (HNSW, cosine, tenant filter) | Implemented | **Live-tested** against Postgres 16 with pgvector 0.6.0 |
+| Vector store: FAISS (persisted per tenant and KB) | Implemented, optional | Tests cover round trip, restart from disk, tenant and KB isolation, drop |
+| Vector store: Qdrant | Implemented | Tested with the in-memory client; not run against a server |
+| Vector store: Azure AI Search | Implemented | Tested with a fake client; **not run against live Azure** |
+| LLM: Anthropic | Implemented | Mocked tests |
+| LLM: Google Gemini (google-genai SDK, optional) | Implemented, optional | Tests with a fake client; error text is scrubbed; **not run against the live API** |
+| LLM: Ollama, OpenAI-compatible (vLLM, Azure OpenAI gateway) | Implemented | Adapter tests with a fake HTTP layer; **not run against live servers** |
+| Extractive fallback on model failure | Implemented | Tests |
+| Structured output with one repair pass (Pydantic) | Implemented | Tests |
+| LangChain retriever adapter | Implemented | Tests |
+| LangGraph support agent with human-approval interrupt | Implemented | Tests with in-memory checkpointer and fake order client |
+| Refund path (approve, then call API) | Implemented | Tests; the order-line key shape is **not yet verified** against the pretail API |
+| Text-to-SQL (sqlglot guard, read-only executors) | Implemented | Guard tests; SQLite read-only tested; Postgres read-only tested against live Postgres |
+| Forecasting (Holt, grid search) and MAD anomaly detection | Implemented | Tests |
+| Prometheus metrics, request ids, JSON logs | Implemented | Tests |
+| Golden-set evaluation harness | Implemented | **Smoke test only:** 9 questions over 5 sample documents, recall@5 = 1.0, MRR = 1.0, refusal accuracy = 1.0. This is not a benchmark. |
+| OCR for scanned pages | Implemented, optional | Requires Tesseract; the loader reports a clear error if it is missing |
+| Snowflake loader | Implemented, optional | Tested with a fake cursor; not run against Snowflake |
+| Docker image, docker-compose, Nginx config | Implemented | YAML validated; **Docker not run** in this environment |
+| Kubernetes manifests | Implemented | YAML validated; **not applied to a cluster** |
+| n8n workflow | Implemented | JSON validated; not imported into n8n |
+| CI with live pgvector service | Implemented | Defined in `.github/workflows/ci.yml`; runs on push |
+| Cross-encoder reranking, Redis rate limit, Postgres checkpointer | *Designed* | Listed in the architecture guide as next steps |
+| Milvus, Weaviate, LlamaIndex | *Designed* | Documented in the architecture guide; no adapter |
+| Azure AI Foundry | *Designed* | Not implemented |
+| Java / Spring Boot, React / Next.js, AWS services | Not in this repository | This repository is Python. Those stacks are covered in other projects, not here. |
+
+The architecture and interview guide, with the pretail product mapping, is in
+[`docs/ARCHITECTURE_AND_INTERVIEW_GUIDE.md`](docs/ARCHITECTURE_AND_INTERVIEW_GUIDE.md).
+
 ## Limitations and next steps
 
-- Scanned (image-only) PDFs need OCR, which isn't included.
-- No rate limiting or multi-user auth. Deploy behind a gateway for public use.
-- Retrieval quality could be improved with a cross-encoder reranker and an evaluation set (recall@k, faithfulness).
-- Large corpora (100k+ chunks) should move to a vector database.
+- Scanned PDFs need Tesseract for OCR (optional extra `ocr`).
+- Rate limiting is in-process. Multiple replicas need a shared store, which is not built yet. The edge (Nginx) also limits per IP.
+- Retrieval has no cross-encoder reranker yet. The evaluation set is too small to support claims about retrieval quality in production.
+- Large corpora (100k+ chunks) should use pgvector, Qdrant or Azure AI Search rather than the numpy store.
 
 ## AI usage
 

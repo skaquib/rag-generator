@@ -99,6 +99,30 @@ def cmd_serve(args) -> None:
     uvicorn.run("rag_generator.api:app", host=args.host, port=args.port)
 
 
+def cmd_eval(args) -> None:
+    import json
+
+    from .evaluation import run_eval
+
+    report = run_eval(Path(args.golden), tenant=args.tenant, k=args.k).as_dict()
+    if args.json:
+        print(json.dumps(report, indent=2))
+        return
+    print(f"cases={report['cases']}  k={report['k']}")
+    print(f"recall@k={report['recall_at_k']}  mrr={report['mrr']}  "
+          f"refusal_accuracy={report['refusal_accuracy']}  p50_latency_ms={report['p50_latency_ms']}")
+    for d in report["details"]:
+        correct = (d["rank"] is not None) if d["should_answer"] else (not d["answered"])
+        mark = "ok " if correct else "MISS"
+        print(f"  [{mark}] {d['kb']}: {d['question']}  rank={d['rank']} answered={d['answered']}")
+
+
+def cmd_hash_key(args) -> None:
+    from .tenancy import hash_key
+
+    print(hash_key(args.key))
+
+
 def main(argv: list[str] | None = None) -> None:
     p = argparse.ArgumentParser(prog="rag_generator", description="Generate a RAG app over any documents.")
     dense = p.add_mutually_exclusive_group()
@@ -141,6 +165,17 @@ def main(argv: list[str] | None = None) -> None:
     s.add_argument("--host", default="127.0.0.1")
     s.add_argument("--port", type=int, default=8000)
     s.set_defaults(func=cmd_serve)
+
+    s = sub.add_parser("eval", help="measure retrieval quality on a golden question set")
+    s.add_argument("golden", help="path to a golden JSON file")
+    s.add_argument("--tenant", default="default")
+    s.add_argument("-k", type=int, default=5)
+    s.add_argument("--json", action="store_true", help="print the full report as JSON")
+    s.set_defaults(func=cmd_eval)
+
+    s = sub.add_parser("hash-key", help="print the SHA-256 digest to store in RAG_TENANT_KEYS")
+    s.add_argument("key")
+    s.set_defaults(func=cmd_hash_key)
 
     args = p.parse_args(argv)
     try:

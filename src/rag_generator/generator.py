@@ -7,6 +7,9 @@ import os
 import re
 from dataclasses import dataclass, field
 
+from .config import get_settings
+from .llm import LLMError, build_chat_client
+from .observability import log_event
 from .retriever import Hit
 
 NOT_FOUND = "I couldn't find an answer to that in the provided documents."
@@ -46,10 +49,19 @@ def _has_credentials() -> bool:
 
 
 class Generator:
-    def __init__(self, model: str | None = None, use_llm: bool | None = None):
-        self.model = model or os.getenv("RAG_MODEL", DEFAULT_MODEL)
-        self.effort = os.getenv("RAG_EFFORT", "low")
-        self.use_llm = _has_credentials() if use_llm is None else use_llm
+    def __init__(self, model: str | None = None, use_llm: bool | None = None, chat=None):
+        settings = get_settings()
+        self.model = model or settings.anthropic_model or DEFAULT_MODEL
+        self.effort = settings.anthropic_effort
+        self._chat = chat if chat is not None else build_chat_client(settings)
+        if use_llm is None:
+            if self._chat is not None:
+                use_llm = True
+            elif settings.llm_provider == "none":
+                use_llm = False
+            else:
+                use_llm = _has_credentials()
+        self.use_llm = use_llm
         self._client = None
 
     @property
@@ -71,6 +83,15 @@ class Generator:
         user = f"Source passages:\n\n{build_context(hits)}\n\nQuestion: {question}"
         # history holds prior plain-text Q/A turns so follow-up questions have context
         messages = [*history[-6:], {"role": "user", "content": user}]
+        if self._chat is not None:
+            try:
+                text = self._chat.complete(SYSTEM_PROMPT, messages, max_tokens=1024)
+            except LLMError as exc:
+                # Degrade instead of failing the request: the user still gets cited passages.
+                log_event("llm_fallback", provider=self._chat.name, reason=str(exc))
+                fallback = self._extractive(question, hits)
+                return Answer(fallback.text, hits, "extractive-fallback")
+            return Answer(text or NOT_FOUND, hits, f"llm:{self._chat.name}")
         response = self.client.beta.messages.create(
             model=self.model,
             max_tokens=4096,

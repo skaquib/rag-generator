@@ -1,5 +1,10 @@
-"""Hybrid retrieval: BM25 (always on) + dense embeddings (when fastembed is installed),
-merged with Reciprocal Rank Fusion."""
+"""Hybrid retrieval: BM25 (always on) + dense vectors (when an encoder is available),
+merged with Reciprocal Rank Fusion.
+
+Dense vectors come from one of two places:
+  * an in-memory numpy matrix (default, for local knowledge bases), or
+  * a remote VectorStore such as pgvector, Qdrant or Azure AI Search (set RAG_VECTOR_BACKEND).
+"""
 
 from __future__ import annotations
 
@@ -28,6 +33,14 @@ def _stem(t: str) -> str:
 
 def tokenize(text: str) -> list[str]:
     return [_stem(t) for t in re.findall(r"[a-z0-9]+", text.lower()) if t not in _STOPWORDS]
+
+
+def lexical_coverage(query: str, text: str) -> float:
+    """Share of the query's distinct content terms that appear in the text (0.0 to 1.0)."""
+    q_terms = set(tokenize(query))
+    if not q_terms:
+        return 0.0
+    return len(q_terms & set(tokenize(text))) / len(q_terms)
 
 
 class BM25:
@@ -60,6 +73,7 @@ class DenseEncoder:
     """Thin wrapper around fastembed. Returns None from `load()` if it isn't installed."""
 
     MODEL = "BAAI/bge-small-en-v1.5"
+    DIM = 384
 
     def __init__(self, model):
         self._model = model
@@ -84,8 +98,9 @@ class DenseEncoder:
 class Hit:
     chunk: Chunk
     score: float  # fused RRF score
-    lexical: float  # raw BM25 score, used to detect "nothing relevant"
+    lexical: float  # raw BM25 score
     dense: float | None = None  # cosine similarity when dense retrieval is on
+    coverage: float = 0.0  # share of query content terms present in the chunk
 
 
 def _ranks(scores: list[float]) -> dict[int, int]:
@@ -94,19 +109,38 @@ def _ranks(scores: list[float]) -> dict[int, int]:
 
 
 class Retriever:
-    def __init__(self, chunks: list[Chunk], embeddings=None, encoder: DenseEncoder | None = None):
+    def __init__(self, chunks: list[Chunk], embeddings=None, encoder: DenseEncoder | None = None, *,
+                 store=None, tenant: str | None = None, kb: str | None = None):
         self.chunks = chunks
         self.bm25 = BM25([c.text for c in chunks])
         self.embeddings = embeddings
         self.encoder = encoder
+        self.store = store
+        self.tenant = tenant
+        self.kb = kb
+        self._pos_by_id = {c.id: i for i, c in enumerate(chunks)}
+
+    @property
+    def dense_ready(self) -> bool:
+        if self.encoder is None:
+            return False
+        if self.store is not None:
+            return bool(self.chunks)
+        return self.embeddings is not None and len(self.embeddings) == len(self.chunks)
 
     @property
     def mode(self) -> str:
-        return "hybrid (BM25 + dense)" if self._dense_ready else "BM25"
+        if not self.dense_ready:
+            return "BM25"
+        return "hybrid (BM25 + dense, remote store)" if self.store is not None else "hybrid (BM25 + dense)"
 
-    @property
-    def _dense_ready(self) -> bool:
-        return self.embeddings is not None and self.encoder is not None and len(self.embeddings) == len(self.chunks)
+    def _dense_scores(self, query: str, depth: int) -> dict[int, float]:
+        q = self.encoder.embed([query])[0]
+        if self.store is not None:
+            ranked = self.store.query(self.tenant, self.kb, q, depth)
+            return {self._pos_by_id[cid]: sim for cid, sim in ranked if cid in self._pos_by_id}
+        sims = (self.embeddings @ q).tolist()
+        return dict(enumerate(sims))
 
     def search(self, query: str, k: int = 5, rrf_k: int = 60) -> list[Hit]:
         if not self.chunks:
@@ -114,15 +148,21 @@ class Retriever:
         lex = self.bm25.scores(query)
         fused = {i: 1 / (rrf_k + r) for i, r in _ranks(lex).items() if lex[i] > 0}
 
-        dense_scores = None
-        if self._dense_ready:
-            q = self.encoder.embed([query])[0]
-            dense_scores = (self.embeddings @ q).tolist()
-            for i, r in _ranks(dense_scores).items():
+        dense: dict[int, float] | None = None
+        if self.dense_ready:
+            dense = self._dense_scores(query, depth=max(50, k * 10))
+            dense_rank = {i: r for r, i in enumerate(sorted(dense, key=dense.get, reverse=True))}
+            for i, r in dense_rank.items():
                 fused[i] = fused.get(i, 0.0) + 1 / (rrf_k + r)
 
         top = sorted(fused, key=fused.get, reverse=True)[:k]
         return [
-            Hit(self.chunks[i], fused[i], lex[i], dense_scores[i] if dense_scores else None)
+            Hit(
+                self.chunks[i],
+                fused[i],
+                lex[i],
+                dense.get(i) if dense is not None else None,
+                lexical_coverage(query, self.chunks[i].text),
+            )
             for i in top
         ]

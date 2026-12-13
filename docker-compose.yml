@@ -1,0 +1,65 @@
+# Local production-like stack: API, Streamlit UI, pgvector, Qdrant, Ollama, and Nginx in front.
+# Secrets come from the environment or a local .env file. Nothing is hard-coded here.
+name: rag-platform
+
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_USER: rag
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
+      POSTGRES_DB: rag
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U rag -d rag"]
+      interval: 5s
+      retries: 10
+
+  qdrant:
+    image: qdrant/qdrant:v1.12.4
+    volumes:
+      - qdrant:/qdrant/storage
+
+  ollama:
+    image: ollama/ollama:latest
+    volumes:
+      - ollama:/root/.ollama
+
+  api:
+    build: .
+    command: ["uvicorn", "rag_generator.api:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "2"]
+    environment:
+      RAG_DATA_DIR: /data
+      RAG_VECTOR_BACKEND: pgvector
+      RAG_PGVECTOR_DSN: postgresql://rag:${POSTGRES_PASSWORD}@postgres:5432/rag
+      RAG_LLM_PROVIDER: ${RAG_LLM_PROVIDER:-ollama}
+      RAG_OLLAMA_URL: http://ollama:11434
+      RAG_OLLAMA_MODEL: ${RAG_OLLAMA_MODEL:-llama3.1:8b}
+      RAG_ALLOW_ANONYMOUS: "false"
+      RAG_TENANT_KEYS: "${RAG_TENANT_KEYS:?set RAG_TENANT_KEYS (see README - hash-key)}"
+    volumes:
+      - ragdata:/data
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health')"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  nginx:
+    image: nginx:1.27-alpine
+    ports:
+      - "8080:8080"
+    volumes:
+      - ./deploy/nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+    depends_on:
+      - api
+
+volumes:
+  pgdata:
+  qdrant:
+  ollama:
+  ragdata:
